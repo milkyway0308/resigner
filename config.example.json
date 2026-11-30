@@ -1,0 +1,15 @@
+{
+  "base_url": "<OpenAI 호환 엔드포인트>",
+  "model": "<모델 ID>",
+  "max_tokens": 8192,
+  "timeout_sec": 240,
+  "temperature": {
+    "answer": 0.7,
+    "proofread": 0.1,
+    "review": 0.4
+  },
+  "viewport": [1280, 800],
+  "review_agents": 3,
+  "review_rounds": 2,
+  "max_context_chars": 24000
+}
