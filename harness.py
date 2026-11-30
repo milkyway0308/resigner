@@ -128,11 +128,23 @@ def design_cli(argv):
     ap.add_argument("--source", help="기준: 사이트 URL, 이미지, 코드/html 파일 경로")
     ap.add_argument("--rounds", type=int, default=CFG["review_rounds"], help="FAIL 시 추가 수정 라운드 수")
     ap.add_argument("--agents", type=int, default=CFG["review_agents"], help="합의 검수 에이전트 수")
+    ap.add_argument("--work", help="작업 폴더: 모든 생성·수정은 이 안에서만 일어난다")
     args = ap.parse_args(argv)
 
-    request = proofread(args.request)
-    work = ROOT / "work" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    if args.work:
+        work = pathlib.Path(args.work).resolve()
+    else:
+        work = ROOT / "work" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+        if args.source and pathlib.Path(args.source).is_file():
+            print(f"원본 파일은 수정하지 않습니다. 작업 폴더: {work}")
+            try:
+                ans = input("이 작업 폴더로 진행할까요? (y/n): ").strip().lower()
+            except EOFError:
+                ans = "y"
+            if ans not in ("y", "yes"):
+                sys.exit("취소되었습니다.")
     work.mkdir(parents=True, exist_ok=True)
+    request = proofread(args.request)
     base_uri, base_code = load_source(args.source, work) if args.source else ("", "")
 
     parts = [{"type": "text", "text": request}]
@@ -152,16 +164,19 @@ def design_cli(argv):
         verdict = review(request, data_uri(cap["screenshot"]), base_uri, cap["errors"], args.agents)
         print(f"[v{i}] html: {html_file}\n     shot: {cap['screenshot']}")
         if verdict.lstrip().upper().startswith("PASS"):
-            print(f"검토: PASS — 최종 산출물 {html_file}")
+            print(proofread("합의 검수를 통과했습니다. 아래가 최종 산출물입니다.") + f"\n{html_file}")
             return
-        print(f"검토: FAIL(합의 항목만 반영)\n{verdict}")
+        body = "\n".join(verdict.splitlines()[1:])
+        print(f"검토: FAIL(합의 항목만 반영)\n{proofread(body)}")
         fix = [{"type": "text", "text": "현재 렌더링 상태:"}, image_part(data_uri(cap["screenshot"])),
                {"type": "text", "text": "검토 결과를 그대로 고쳐 새 HTML을 출력한다."
                 + ("\n콘솔 오류:\n" + "\n".join(cap["errors"]) if cap["errors"] else "")},
                {"type": "text", "text": verdict}]
         messages.append({"role": "assistant", "content": answer})
         messages.append({"role": "user", "content": fix})
-    print(f"라운드 소진 — 최종 산출물 {html_file}\n{verdict}")
+    tail = "\n".join((verdict or "").splitlines()[1:])
+    print(proofread("수정 라운드를 모두 사용했습니다. 마지막 판본은 검수를 통과하지 못한 상태이며, 최종 판본은 아래와 같습니다.")
+          + f"\n{html_file}" + (f"\n\n{proofread(tail)}" if tail else ""))
 
 
 def main():
