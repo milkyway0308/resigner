@@ -2,7 +2,7 @@
   "base_url": "<OpenAI 호환 엔드포인트>",
   "model": "<모델 ID>",
   "max_tokens": 8192,
-  "max_tokens_hard_cap": 65536,
+  "max_tokens_hard_cap": 16384,
   "timeout_sec": 240,
   "temperature": {
     "answer": 0.7,
@@ -12,5 +12,5 @@
   "viewport": [1280, 800],
   "review_agents": 3,
   "review_rounds": 2,
-  "max_context_chars": 24000
+  "max_context_chars": 160000
 }

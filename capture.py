@@ -25,10 +25,27 @@ def capture(target, out_path, viewport=(1280, 800), timeout_sec=30):
         except Exception as e:
             errors.append(f"load: {e}")
         page.wait_for_timeout(400)
+        interactions = []
+        try:
+            buttons = page.locator("button:visible")
+            n = min(buttons.count(), 10)
+            for i in range(n):
+                before = len(page.evaluate("document.body.innerHTML"))
+                try:
+                    buttons.nth(i).click(timeout=1500)
+                except Exception as e:
+                    interactions.append(f"버튼 {i + 1}: 클릭 실패({type(e).__name__})")
+                    continue
+                page.wait_for_timeout(250)
+                after = len(page.evaluate("document.body.innerHTML"))
+                interactions.append(f"버튼 {i + 1}: {'화면 변화 있음' if after != before else '화면 변화 없음'}")
+            page.goto(url, wait_until="networkidle", timeout=timeout_sec * 1000)
+            page.wait_for_timeout(250)
+        except Exception as e:
+            errors.append(f"interaction probe: {e}")
         page.screenshot(path=str(out_path), full_page=True)
         browser.close()
-    return {"screenshot": str(out_path), "errors": errors}
-
+    return {"screenshot": str(out_path), "errors": errors, "interactions": interactions}
 
 def data_uri(png_path):
     return "data:image/png;base64," + base64.b64encode(pathlib.Path(png_path).read_bytes()).decode()

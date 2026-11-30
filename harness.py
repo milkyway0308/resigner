@@ -13,7 +13,7 @@ if not _cfg.exists():
     sys.exit("config.json이 없습니다. config.example.json을 복사해 base_url·model을 채우세요.")
 CFG = json.loads(_cfg.read_text(encoding="utf-8"))
 PROMPTS = {k: (ROOT / "prompts" / f"{k}.md").read_text(encoding="utf-8")
-           for k in ("system", "designer", "review", "merge", "vote", "proofread")}
+           for k in ("system", "designer", "override", "review", "merge", "vote", "proofread")}
 
 
 def call(messages, temperature):
@@ -39,12 +39,15 @@ def call(messages, temperature):
                 continue
             raise
         content = (choice.get("message") or {}).get("content")
+        finished = choice.get("finish_reason")
+        if finished == "length" and max_tokens < CFG["max_tokens_hard_cap"]:
+            max_tokens = min(max_tokens * 2, CFG["max_tokens_hard_cap"])
+            print(f"[재생성] 토큰 예산이 소진되었습니다. max_tokens를 {max_tokens}(으)로 올려 다시 호출합니다.")
+            continue
+        if finished == "length":
+            print("[경고] 상한 예산에서도 출력이 절단되었습니다. 반환 내용을 판독 검증에 넘깁니다.")
         if content and content.strip():
             return content.strip()
-        if choice.get("finish_reason") == "length" and max_tokens < CFG["max_tokens_hard_cap"]:
-            max_tokens = min(max_tokens * 2, CFG["max_tokens_hard_cap"])
-            print(f"[재생성] 추론이 토큰 예산을 소진했습니다. max_tokens를 {max_tokens}(으)로 올려 다시 호출합니다.")
-            continue
         return content.strip() if content else ""
 
 
@@ -75,26 +78,36 @@ def turn(history, raw):
 
 
 def load_source(source, work):
-    """기준 입력을 (참고 스크린샷 data_uri, 참고 코드 문자열)로 변환한다."""
+    """기준 입력을 (참고 스크린샷 data_uri, 참고 코드, 기준 상호작용 기록)으로 변환한다."""
     p = pathlib.Path(source)
     if p.is_file():
         if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
-            return data_uri(p), ""
-        code = p.read_text(encoding="utf-8", errors="replace")[: CFG["max_context_chars"]]
-        uri = ""
+            return data_uri(p), "", []
+        code = p.read_text(encoding="utf-8", errors="replace")
         if p.suffix.lower() in {".html", ".htm"}:
-            uri = data_uri(capture(p, work / "base.png", CFG["viewport"])["screenshot"])
-        return uri, code
-    return data_uri(capture(source, work / "base.png", CFG["viewport"])["screenshot"]), ""
+            r = capture(p, work / "base.png", CFG["viewport"])
+            return data_uri(r["screenshot"]), code, r.get("interactions", [])
+        return "", code, []
+    r = capture(source, work / "base.png", CFG["viewport"])
+    return data_uri(r["screenshot"]), "", r.get("interactions", [])
 
 
-def extract_html(text):
-    m = re.search(r"```html\s*", text, re.I) or re.search(r"```\s*", text)
+def extract_block(text, lang="html"):
+    m = re.search(rf"```{lang}\s*", text, re.I) or re.search(r"```\s*", text)
     if not m:
         return text.strip()
     body = text[m.end():]
     end = body.rfind("```")
     return (body[:end] if end != -1 else body).strip()
+
+
+def assemble_override(original_html, css):
+    """원본 페이지의 </head> 직전에 오버레이 스타일시트를 주입한다."""
+    style = f'\n<style id="resigner-override">\n{css}\n</style>\n'
+    i = original_html.rfind("</head>")
+    if i == -1:
+        return original_html + style
+    return original_html[:i] + style + original_html[i:]
 
 
 def merge_items(items):
@@ -106,13 +119,15 @@ def merge_items(items):
     return out or items
 
 
-def review(request, shot_uri, base_uri, errors, agents):
+def review(request, shot_uri, base_uri, errors, interactions, base_interactions, agents):
     """N명 병렬 합의 검수: 전원 PASS여야 통과, 지적은 전원 동의 항목만 인정."""
     parts = [{"type": "text", "text": f"원 요청:\n{request}"}]
     if base_uri:
         parts += [{"type": "text", "text": "기준(개선 전) 스크린샷:"}, image_part(base_uri)]
     parts += [{"type": "text", "text": "생성 결과 스크린샷:"}, image_part(shot_uri),
-              {"type": "text", "text": "콘솔/네트워크 오류:\n" + ("\n".join(errors) or "없음")}]
+              {"type": "text", "text": "콘솔/네트워크 오류:\n" + ("\n".join(errors) or "없음")
+               + "\n버튼 클릭 상호작용 기록:\n" + ("\n".join(interactions) if interactions else "기록 없음")
+               + ("\n\n기준(개선 전) 상호작용 기록:\n" + "\n".join(base_interactions) if base_interactions else "")}]
     t = CFG["temperature"]["review"]
     with ThreadPoolExecutor(max_workers=agents) as ex:
         verdicts = list(ex.map(lambda _: call(
@@ -165,23 +180,28 @@ def design_cli(argv):
                 sys.exit("취소되었습니다.")
     work.mkdir(parents=True, exist_ok=True)
     request = proofread(args.request)
-    base_uri, base_code = load_source(args.source, work) if args.source else ("", "")
+    base_uri, base_code, base_interactions = load_source(args.source, work) if args.source else ("", "", [])
+    override_mode = bool(args.source) and pathlib.Path(args.source).is_file() and pathlib.Path(args.source).suffix.lower() in {".html", ".htm"}
+    orig_html = base_code if override_mode else ""
 
     parts = [{"type": "text", "text": request}]
     if base_uri:
         parts += [{"type": "text", "text": "기준 스크린샷을 유지할 구조·내용의 참고로 사용한다."}, image_part(base_uri)]
     if base_code:
-        parts.append({"type": "text", "text": f"기준 코드:\n```\n{base_code}\n```"})
+        parts.append({"type": "text", "text": f"기준 코드:\n```\n{base_code[:CFG['max_context_chars']]}\n```"})
     messages = [{"role": "user", "content": parts}]
 
     verdict = html_file = None
     for i in range(1, args.rounds + 2):
-        answer = call([{"role": "system", "content": PROMPTS["designer"]}] + messages,
+        answer = call([{"role": "system", "content": PROMPTS["override"] if override_mode else PROMPTS["designer"]}] + messages,
                       CFG["temperature"]["answer"])
         html_file = work / f"v{i}.html"
-        html_file.write_text(extract_html(answer), encoding="utf-8")
+        if override_mode:
+            html_file.write_text(assemble_override(orig_html, extract_block(answer, "css")), encoding="utf-8")
+        else:
+            html_file.write_text(extract_block(answer, "html"), encoding="utf-8")
         cap = capture(html_file, work / f"v{i}.png", CFG["viewport"])
-        verdict = review(request, data_uri(cap["screenshot"]), base_uri, cap["errors"], args.agents)
+        verdict = review(request, data_uri(cap["screenshot"]), base_uri, cap["errors"], cap.get("interactions", []), base_interactions, args.agents)
         print(f"[v{i}] html: {html_file}\n     shot: {cap['screenshot']}")
         if verdict.lstrip().upper().startswith("PASS"):
             print(proofread("합의 검수를 통과했습니다. 아래가 최종 산출물입니다.") + f"\n{html_file}")
@@ -189,8 +209,10 @@ def design_cli(argv):
         body = "\n".join(verdict.splitlines()[1:])
         print(f"검토: FAIL(합의 항목만 반영)\n{proofread(body)}")
         fix = [{"type": "text", "text": "현재 렌더링 상태:"}, image_part(data_uri(cap["screenshot"])),
-               {"type": "text", "text": "검토 결과를 그대로 고쳐 새 HTML을 출력한다."
-                + ("\n콘솔 오류:\n" + "\n".join(cap["errors"]) if cap["errors"] else "")},
+               {"type": "text", "text": ("검토 결과를 그대로 고쳐 새 CSS 오버레이 블록을 출력한다." if override_mode
+                                         else "검토 결과를 그대로 고쳐 새 HTML을 출력한다.")
+                + ("\n콘솔 오류:\n" + "\n".join(cap["errors"]) if cap["errors"] else "")
+                + ("\n상호작용 기록:\n" + "\n".join(cap.get("interactions", [])) if cap.get("interactions") else "")},
                {"type": "text", "text": verdict}]
         messages.append({"role": "assistant", "content": answer})
         messages.append({"role": "user", "content": fix})
