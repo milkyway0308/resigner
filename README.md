@@ -31,7 +31,7 @@ python harness.py                 # 대화 모드, /exit로 종료
 ```
 
 ## 설정
-`config.json`(저장소 미포함): `base_url`, `model`, `max_tokens`, 단계별 `temperature`, `viewport`, `review_agents`, `review_rounds`, `max_context_chars`. `config.example.json`을 복사해 채운다.
+`config.json`(저장소 미포함): `base_url`, `model`, `max_tokens`(추론 예산 소진 시 `max_tokens_hard_cap`까지 자동 상향 재시도), `timeout_sec`, 단계별 `temperature`, `viewport`, `review_agents`, `review_rounds`, `max_context_chars`. `config.example.json`을 복사해 채운다.
 
 ## 의존성
 파이썬 표준 라이브러리 + `playwright`(`pip install playwright`). chromium이 없으면 설치된 msedge를 사용하므로 별도 브라우저 설치 불필요.

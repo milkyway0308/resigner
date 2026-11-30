@@ -3,7 +3,7 @@
 
 디자인 모드: 생성 → Playwright 스크린샷 → 비전 검토 → 지시대로 수정 루프.
 """
-import argparse, base64, json, os, pathlib, re, sys, time, urllib.request
+import argparse, base64, json, os, pathlib, re, sys, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from capture import capture, data_uri
 
@@ -17,19 +17,35 @@ PROMPTS = {k: (ROOT / "prompts" / f"{k}.md").read_text(encoding="utf-8")
 
 
 def call(messages, temperature):
-    body = {
-        "model": CFG["model"],
-        "messages": messages,
-        "temperature": temperature,
-        "max_tokens": CFG["max_tokens"],
-    }
-    req = urllib.request.Request(
-        CFG["base_url"].rstrip("/") + "/chat/completions",
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(req, timeout=CFG["timeout_sec"]) as r:
-        return json.load(r)["choices"][0]["message"]["content"].strip()
+    max_tokens = CFG["max_tokens"]
+    while True:
+        body = {
+            "model": CFG["model"],
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        req = urllib.request.Request(
+            CFG["base_url"].rstrip("/") + "/chat/completions",
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=CFG["timeout_sec"]) as r:
+                choice = json.load(r)["choices"][0]
+        except urllib.error.HTTPError:
+            if max_tokens > CFG["max_tokens"]:
+                max_tokens = CFG["max_tokens"]
+                continue
+            raise
+        content = (choice.get("message") or {}).get("content")
+        if content and content.strip():
+            return content.strip()
+        if choice.get("finish_reason") == "length" and max_tokens < CFG["max_tokens_hard_cap"]:
+            max_tokens = min(max_tokens * 2, CFG["max_tokens_hard_cap"])
+            print(f"[재생성] 추론이 토큰 예산을 소진했습니다. max_tokens를 {max_tokens}(으)로 올려 다시 호출합니다.")
+            continue
+        return content.strip() if content else ""
 
 
 def proofread(text):
@@ -73,8 +89,12 @@ def load_source(source, work):
 
 
 def extract_html(text):
-    m = re.search(r"```html\s*(.*?)```", text, re.S | re.I) or re.search(r"```\s*(.*?)```", text, re.S)
-    return (m.group(1) if m else text).strip()
+    m = re.search(r"```html\s*", text, re.I) or re.search(r"```\s*", text)
+    if not m:
+        return text.strip()
+    body = text[m.end():]
+    end = body.rfind("```")
+    return (body[:end] if end != -1 else body).strip()
 
 
 def merge_items(items):
